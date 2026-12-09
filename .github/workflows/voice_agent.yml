@@ -1,0 +1,76 @@
+name: ClipForge Isolated Voice Agent Runner
+
+on:
+  workflow_dispatch:
+    inputs:
+      reason:
+        description: 'Trigger reason (manual / queue_reached_5 / random_batch_timer)'
+        required: false
+        default: 'manual'
+      redis_mode:
+        description: 'Redis mode (local or cloud)'
+        required: false
+        default: 'local'
+      pending_count:
+        description: 'Pending voice jobs count'
+        required: false
+        default: '0'
+
+concurrency:
+  group: clipforge-voice-agent-singleton
+  cancel-in-progress: false
+
+jobs:
+  run-voice-agent:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout Private Code from Account A (Read-Only)
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ secrets.SOURCE_REPO_SLUG }}
+          token: ${{ secrets.SOURCE_REPO_PAT }}
+          ref: main
+          persist-credentials: false
+
+      - name: Setup Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install FFmpeg & Audio Libraries
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg libsndfile1 espeak-ng
+
+      - name: Cache Pip, XTTS-v2 & HuggingFace Models
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/pip
+            ~/.local/share/tts
+            ~/.cache/huggingface
+          key: clipforge-voice-models-v5-xtts-hindi
+
+      - name: Install Voice Agent Dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install torch torchaudio --index-url https://download.pytorch.org/whl/cpu
+          pip install coqui-tts edge-tts websockets redis python-dotenv numpy scipy soundfile
+
+      - name: Launch HMAC-Secured Hindi Voice Agent
+        env:
+          COQUI_TOS_AGREED: "1"
+          BRAIN_VOICE_WS_URL: ${{ secrets.BRAIN_VOICE_WS_URL || 'wss://brainos-wtpb.onrender.com/ws/voice-agent' }}
+          MASTER_BRAIN_SECRET: ${{ secrets.MASTER_BRAIN_SECRET }}
+          REDIS: ${{ github.event.inputs.redis_mode || secrets.REDIS || 'local' }}
+          TERMUX_REDIS_URL: ${{ secrets.TERMUX_REDIS_URL }}
+          TERMUX_REDIS_DB: ${{ secrets.TERMUX_REDIS_DB || '4' }}
+          TERMUX_REDIS_APP: "github_voice_agent"
+          TERMUX_REDIS_TOKEN: ${{ secrets.TERMUX_REDIS_TOKEN }}
+          REDIS_URI1: ${{ secrets.REDIS_URI1 }}
+          REDIS_URI2: ${{ secrets.REDIS_URI2 }}
+          VOICE_AGENT_IDLE_MINUTES: "15"
+        run: |
+          python voice_agent/agent.py

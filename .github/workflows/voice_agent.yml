@@ -42,27 +42,25 @@ jobs:
       - name: Install FFmpeg & Audio Libraries
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq ffmpeg libsndfile1 espeak-ng
+          sudo apt-get install -y -qq ffmpeg libsndfile1
 
-      - name: Cache Pip, XTTS-v2 & HuggingFace Models
+      - name: Cache Pip & HuggingFace Chatterbox Models
         uses: actions/cache@v4
         with:
           path: |
             ~/.cache/pip
-            ~/.local/share/tts
             ~/.cache/huggingface
-          key: clipforge-voice-models-v6-xtts-hindi
+          key: clipforge-voice-models-v7-chatterbox-hindi
 
-      - name: Install Voice Agent Dependencies
+      - name: Install Chatterbox Multilingual Dependencies (Pinned CPU Stack)
         run: |
           python -m pip install --upgrade pip
-          pip install torch torchaudio --index-url https://download.pytorch.org/whl/cpu
-          pip install coqui-tts edge-tts websockets redis python-dotenv numpy scipy soundfile
+          pip install torch==2.6.0 torchaudio==2.6.0 --index-url https://download.pytorch.org/whl/cpu
+          pip install chatterbox-tts edge-tts websockets redis python-dotenv soundfile
 
-      - name: Launch HMAC-Secured Hindi Voice Agent
+      - name: Launch V6 Chatterbox Expressive Hindi Voice Agent
         env:
           PYTHONUNBUFFERED: "1"
-          COQUI_TOS_AGREED: "1"
           BRAIN_VOICE_WS_URL: ${{ secrets.BRAIN_VOICE_WS_URL || 'wss://brainos-wtpb.onrender.com/ws/voice-agent' }}
           MASTER_BRAIN_SECRET: ${{ secrets.MASTER_BRAIN_SECRET }}
           REDIS: ${{ github.event.inputs.redis_mode || secrets.REDIS || 'local' }}

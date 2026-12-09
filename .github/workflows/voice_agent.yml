@@ -51,7 +51,7 @@ jobs:
             ~/.cache/pip
             ~/.local/share/tts
             ~/.cache/huggingface
-          key: clipforge-voice-models-v5-xtts-hindi
+          key: clipforge-voice-models-v6-xtts-hindi
 
       - name: Install Voice Agent Dependencies
         run: |
@@ -59,8 +59,9 @@ jobs:
           pip install torch torchaudio --index-url https://download.pytorch.org/whl/cpu
           pip install coqui-tts edge-tts websockets redis python-dotenv numpy scipy soundfile
 
-      name: Launch HMAC-Secured Hindi Voice Agent
+     - name: Launch HMAC-Secured Hindi Voice Agent
         env:
+          PYTHONUNBUFFERED: "1"
           COQUI_TOS_AGREED: "1"
           BRAIN_VOICE_WS_URL: ${{ secrets.BRAIN_VOICE_WS_URL || 'wss://brainos-wtpb.onrender.com/ws/voice-agent' }}
           MASTER_BRAIN_SECRET: ${{ secrets.MASTER_BRAIN_SECRET }}
@@ -73,4 +74,4 @@ jobs:
           REDIS_URI2: ${{ secrets.REDIS_URI2 }}
           VOICE_AGENT_IDLE_MINUTES: "15"
         run: |
-          python voice_agent/agent.py
+          python -u voice_agent/agent.py

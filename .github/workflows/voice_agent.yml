@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       reason:
-        description: 'Trigger reason (manual / queue_reached_5 / random_batch_timer)'
+        description: 'Trigger reason (manual / queue_reached_5 / random_batch_timer / auto_retry_5min)'
         required: false
         default: 'manual'
       redis_mode:
@@ -59,14 +59,14 @@ jobs:
           pip install torch torchaudio --index-url https://download.pytorch.org/whl/cpu
           pip install coqui-tts edge-tts websockets redis python-dotenv numpy scipy soundfile
 
-     - name: Launch HMAC-Secured Hindi Voice Agent
+      - name: Launch HMAC-Secured Hindi Voice Agent
         env:
           PYTHONUNBUFFERED: "1"
           COQUI_TOS_AGREED: "1"
           BRAIN_VOICE_WS_URL: ${{ secrets.BRAIN_VOICE_WS_URL || 'wss://brainos-wtpb.onrender.com/ws/voice-agent' }}
           MASTER_BRAIN_SECRET: ${{ secrets.MASTER_BRAIN_SECRET }}
           REDIS: ${{ github.event.inputs.redis_mode || secrets.REDIS || 'local' }}
-          TERMUX_REDIS_DB: ${{ secrets.TERMUX_REDIS_DB }}
+          TERMUX_REDIS_DB: ${{ secrets.TERMUX_REDIS_DB || '4' }}
           TERMUX_REDIS_APP: ${{ secrets.TERMUX_REDIS_APP }}
           TERMUX_REDIS_TOKEN: ${{ secrets.TERMUX_REDIS_TOKEN }}
           TERMUX_WEBHOOK_SECRET: ${{ secrets.TERMUX_WEBHOOK_SECRET }}

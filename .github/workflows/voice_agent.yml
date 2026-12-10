@@ -15,6 +15,13 @@ on:
         description: 'Pending voice jobs count'
         required: false
         default: '0'
+      rebuild_cache:
+        description: 'Set true to force-rebuild permanent GitHub Release cache'
+        required: false
+        default: 'false'
+
+permissions:
+  contents: write
 
 concurrency:
   group: clipforge-voice-agent-singleton
@@ -39,38 +46,115 @@ jobs:
         with:
           python-version: '3.11'
 
-      - name: Install FFmpeg & Audio Libraries
+      - name: Install FFmpeg, Audio Libraries & Zstd
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq ffmpeg libsndfile1
+          sudo apt-get install -y -qq ffmpeg libsndfile1 zstd
 
-      - name: Cache Venv, Pip, HuggingFace & PKUSeg Models
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.voice_venv
-            ~/.cache/pip
-            ~/.cache/huggingface
-            ~/.pkuseg
-          key: clipforge-voice-models-v8-chatterbox-hindi-py311
-
-      - name: Setup Chatterbox Multilingual Venv (Skips Install on Cache Hit)
+      - name: Restore Permanent Venv & Chatterbox Models from GitHub Release
+        id: rel-cache
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CACHE_TAG: voice-cache-permanent-v1
+          REBUILD_CACHE: ${{ github.event.inputs.rebuild_cache || 'false' }}
         run: |
-          if "$HOME/.voice_venv/bin/python" -c "import torch, chatterbox, edge_tts, websockets, redis, soundfile" 2>/dev/null; then
-            echo "✅ Restored Python venv from cache — skipping pip install!"
-          else
-            rm -rf "$HOME/.voice_venv"
-            python -m venv "$HOME/.voice_venv"
-            "$HOME/.voice_venv/bin/python" -m pip install --upgrade pip
-            "$HOME/.voice_venv/bin/pip" install torch==2.6.0 torchaudio==2.6.0 --index-url https://download.pytorch.org/whl/cpu
-            "$HOME/.voice_venv/bin/pip" install chatterbox-tts edge-tts websockets redis python-dotenv soundfile
+          set -e
+          echo "restored=false" >> "$GITHUB_OUTPUT"
+
+          if [ "$REBUILD_CACHE" = "true" ]; then
+            echo "🔄 Force rebuild requested — skipping permanent Release cache."
+            exit 0
           fi
+
+          mkdir -p /tmp/release_cache
+          cd /tmp
+          if gh release download "$CACHE_TAG" \
+            --repo "${{ github.repository }}" \
+            --dir /tmp/release_cache \
+            --pattern "voice_venv.tar.zst.part.*" \
+            --pattern "voice_models.tar.zst.part.*" 2>/dev/null; then
+
+            echo "⚡ Downloaded permanent cache from GitHub Release! Extracting..."
+            cat /tmp/release_cache/voice_venv.tar.zst.part.* | tar -I 'zstd -d -T0' -xf - -C "$HOME"
+            cat /tmp/release_cache/voice_models.tar.zst.part.* | tar -I 'zstd -d -T0' -xf - -C "$HOME"
+            rm -rf /tmp/release_cache
+
+            # Auto-heal venv Python symlink if GitHub updates 3.11.x patch version
+            PY_BIN="$(which python3)"
+            PY_DIR="$(dirname "$PY_BIN")"
+            ln -sf "$PY_BIN" "$HOME/.voice_venv/bin/python3"
+            ln -sf python3 "$HOME/.voice_venv/bin/python"
+            if [ -f "$HOME/.voice_venv/pyvenv.cfg" ]; then
+              sed -i "s|^home = .*|home = $PY_DIR|" "$HOME/.voice_venv/pyvenv.cfg"
+            fi
+
+            if "$HOME/.voice_venv/bin/python" -c "import torch, chatterbox, edge_tts, websockets, redis, soundfile" 2>/dev/null; then
+              echo "✅ Permanent Venv + Chatterbox Models restored!"
+              echo "restored=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "⚠️ Restored venv failed import check — rebuilding cleanly."
+            fi
+          else
+            echo "📦 No permanent Release cache yet — building & saving permanently now."
+          fi
+
+      - name: First-Time Build & Save Permanent Cache to GitHub Release (Runs Once)
+        if: steps.rel-cache.outputs.restored != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RAW_HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          CACHE_TAG: voice-cache-permanent-v1
+        run: |
+          set -e
+          CLEAN_HF="$(printf '%s' "${RAW_HF_TOKEN:-}" | tr -d '[:space:]')"
+          if [ -n "$CLEAN_HF" ]; then
+            export HF_TOKEN="$CLEAN_HF"
+          else
+            unset HF_TOKEN HUGGING_FACE_HUB_TOKEN || true
+          fi
+
+          rm -rf "$HOME/.voice_venv"
+          python -m venv "$HOME/.voice_venv"
+          "$HOME/.voice_venv/bin/python" -m pip install --upgrade pip
+          "$HOME/.voice_venv/bin/pip" install --no-cache-dir torch==2.6.0 torchaudio==2.6.0 --index-url https://download.pytorch.org/whl/cpu
+          "$HOME/.voice_venv/bin/pip" install --no-cache-dir chatterbox-tts edge-tts websockets redis python-dotenv soundfile
+
+          echo "⬇️ Pre-downloading Chatterbox Multilingual + PKUSeg weights..."
+          "$HOME/.voice_venv/bin/python" - <<'PYEOF'
+          import os, torch
+          for k in ("HF_TOKEN", "HUGGING_FACE_HUB_TOKEN"):
+              if not (os.environ.get(k) or "").strip():
+                  os.environ.pop(k, None)
+          orig = torch.load
+          torch.load = lambda *a, **k: orig(*a, **{**k, "map_location": torch.device("cpu"), "weights_only": False})
+          from chatterbox.mtl_tts import ChatterboxMultilingualTTS
+          ChatterboxMultilingualTTS.from_pretrained(device="cpu")
+          print("✅ Chatterbox Multilingual + PKUSeg pre-downloaded!")
+          PYEOF
+
+          echo "🗜️ Packing venv & models with multi-core zstd (1.5 GB split parts)..."
+          rm -f /tmp/voice_venv.tar.zst.part.* /tmp/voice_models.tar.zst.part.*
+          mkdir -p "$HOME/.cache/huggingface" "$HOME/.pkuseg"
+          tar -I 'zstd -3 -T0' -cf - -C "$HOME" .voice_venv | split -b 1500m - /tmp/voice_venv.tar.zst.part.
+          tar -I 'zstd -3 -T0' -cf - -C "$HOME" .cache/huggingface .pkuseg | split -b 1500m - /tmp/voice_models.tar.zst.part.
+
+          echo "☁️ Uploading permanent cache to GitHub Releases ($CACHE_TAG)..."
+          cd /tmp
+          gh release delete "$CACHE_TAG" --repo "${{ github.repository }}" --yes --cleanup-tag 2>/dev/null || true
+          sleep 2
+          gh release create "$CACHE_TAG" /tmp/voice_venv.tar.zst.part.* /tmp/voice_models.tar.zst.part.* \
+            --repo "${{ github.repository }}" \
+            --target "${{ github.ref_name }}" \
+            --title "Permanent Voice Agent Venv & Chatterbox Models Cache" \
+            --notes "Permanent zstd cache (never expires). Zero pip install & zero HuggingFace download on future runs."
+          rm -f /tmp/voice_venv.tar.zst.part.* /tmp/voice_models.tar.zst.part.*
+          echo "✅ Permanent cache saved to GitHub Releases!"
 
       - name: Launch V6.6 Chatterbox Expressive Hindi Voice Agent
         env:
           PYTHONUNBUFFERED: "1"
           HF_HUB_DISABLE_TELEMETRY: "1"
-          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          RAW_HF_TOKEN: ${{ secrets.HF_TOKEN }}
           BRAIN_VOICE_WS_URL: ${{ secrets.BRAIN_VOICE_WS_URL || 'wss://brainos-wtpb.onrender.com/ws/voice-agent' }}
           MASTER_BRAIN_SECRET: ${{ secrets.MASTER_BRAIN_SECRET }}
           REDIS: ${{ github.event.inputs.redis_mode || secrets.REDIS || 'local' }}
@@ -82,4 +166,10 @@ jobs:
           REDIS_URI2: ${{ secrets.REDIS_URI2 }}
           VOICE_AGENT_IDLE_MINUTES: "15"
         run: |
+          CLEAN_HF="$(printf '%s' "${RAW_HF_TOKEN:-}" | tr -d '[:space:]')"
+          if [ -n "$CLEAN_HF" ]; then
+            export HF_TOKEN="$CLEAN_HF"
+          else
+            unset HF_TOKEN HUGGING_FACE_HUB_TOKEN || true
+          fi
           "$HOME/.voice_venv/bin/python" -u voice_agent/agent.py

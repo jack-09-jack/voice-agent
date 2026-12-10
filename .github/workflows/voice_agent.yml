@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       reason:
-        description: 'Trigger reason (manual / queue_reached_5 / random_batch_timer / auto_retry_5min)'
+        description: 'Trigger reason (manual / instant_studio_job / instant_queue_job / run_next_priority / auto_retry_5min)'
         required: false
         default: 'manual'
       redis_mode:
@@ -44,32 +44,42 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq ffmpeg libsndfile1
 
-      - name: Cache Pip & HuggingFace Chatterbox Models
+      - name: Cache Venv, Pip, HuggingFace & PKUSeg Models
         uses: actions/cache@v4
         with:
           path: |
+            ~/.voice_venv
             ~/.cache/pip
             ~/.cache/huggingface
-          key: clipforge-voice-models-v7-chatterbox-hindi
+            ~/.pkuseg
+          key: clipforge-voice-models-v8-chatterbox-hindi-py311
 
-      - name: Install Chatterbox Multilingual Dependencies (Pinned CPU Stack)
+      - name: Setup Chatterbox Multilingual Venv (Skips Install on Cache Hit)
         run: |
-          python -m pip install --upgrade pip
-          pip install torch==2.6.0 torchaudio==2.6.0 --index-url https://download.pytorch.org/whl/cpu
-          pip install chatterbox-tts edge-tts websockets redis python-dotenv soundfile
+          if "$HOME/.voice_venv/bin/python" -c "import torch, chatterbox, edge_tts, websockets, redis, soundfile" 2>/dev/null; then
+            echo "✅ Restored Python venv from cache — skipping pip install!"
+          else
+            rm -rf "$HOME/.voice_venv"
+            python -m venv "$HOME/.voice_venv"
+            "$HOME/.voice_venv/bin/python" -m pip install --upgrade pip
+            "$HOME/.voice_venv/bin/pip" install torch==2.6.0 torchaudio==2.6.0 --index-url https://download.pytorch.org/whl/cpu
+            "$HOME/.voice_venv/bin/pip" install chatterbox-tts edge-tts websockets redis python-dotenv soundfile
+          fi
 
-      - name: Launch V6 Chatterbox Expressive Hindi Voice Agent
+      - name: Launch V6.6 Chatterbox Expressive Hindi Voice Agent
         env:
           PYTHONUNBUFFERED: "1"
+          HF_HUB_DISABLE_TELEMETRY: "1"
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
           BRAIN_VOICE_WS_URL: ${{ secrets.BRAIN_VOICE_WS_URL || 'wss://brainos-wtpb.onrender.com/ws/voice-agent' }}
           MASTER_BRAIN_SECRET: ${{ secrets.MASTER_BRAIN_SECRET }}
           REDIS: ${{ github.event.inputs.redis_mode || secrets.REDIS || 'local' }}
           TERMUX_REDIS_DB: ${{ secrets.TERMUX_REDIS_DB || '4' }}
-          TERMUX_REDIS_APP: ${{ secrets.TERMUX_REDIS_APP }}
+          TERMUX_REDIS_APP: ${{ secrets.TERMUX_REDIS_APP || 'github_voice_agent' }}
           TERMUX_REDIS_TOKEN: ${{ secrets.TERMUX_REDIS_TOKEN }}
           TERMUX_WEBHOOK_SECRET: ${{ secrets.TERMUX_WEBHOOK_SECRET }}
           REDIS_URI1: ${{ secrets.REDIS_URI1 }}
           REDIS_URI2: ${{ secrets.REDIS_URI2 }}
           VOICE_AGENT_IDLE_MINUTES: "15"
         run: |
-          python -u voice_agent/agent.py
+          "$HOME/.voice_venv/bin/python" -u voice_agent/agent.py

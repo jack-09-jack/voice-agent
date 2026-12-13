@@ -8,9 +8,9 @@ on:
         required: false
         default: 'manual'
       redis_mode:
-        description: 'Redis mode (local or cloud)'
+        description: 'Kept for BrainOS dispatch compatibility (uses REDRELAY_URI)'
         required: false
-        default: 'local'
+        default: 'redrelay'
       pending_count:
         description: 'Pending voice jobs count'
         required: false
@@ -150,23 +150,21 @@ jobs:
           rm -f /tmp/voice_venv.tar.zst.part.* /tmp/voice_models.tar.zst.part.*
           echo "✅ Permanent cache saved to GitHub Releases!"
 
-     - name: Launch V6.6 Chatterbox Expressive Hindi Voice Agent
+      - name: Launch Chatterbox Expressive Hindi Voice Agent (RedRelay)
         env:
           PYTHONUNBUFFERED: "1"
           HF_HUB_DISABLE_TELEMETRY: "1"
           RAW_HF_TOKEN: ${{ secrets.HF_TOKEN }}
           BRAIN_VOICE_WS_URL: ${{ secrets.BRAIN_VOICE_WS_URL || 'wss://brainos-wtpb.onrender.com/ws/voice-agent' }}
           MASTER_BRAIN_SECRET: ${{ secrets.MASTER_BRAIN_SECRET }}
-          REDRELAY_URI: ${{ secrets.REDRELAY_URI }}
-          REDIS: ${{ github.event.inputs.redis_mode || secrets.REDIS || 'local' }}
-          TERMUX_REDIS_DB: ${{ secrets.TERMUX_REDIS_DB || '4' }}
-          TERMUX_REDIS_APP: ${{ secrets.TERMUX_REDIS_APP || 'github_voice_agent' }}
-          TERMUX_REDIS_TOKEN: ${{ secrets.TERMUX_REDIS_TOKEN }}
-          TERMUX_WEBHOOK_SECRET: ${{ secrets.TERMUX_WEBHOOK_SECRET }}
-          REDIS_URI1: ${{ secrets.REDIS_URI1 }}
-          REDIS_URI2: ${{ secrets.REDIS_URI2 }}
+          REDRELAY_URI: ${{ secrets.REDRELAY_URI || secrets.REDIS_URL }}
           VOICE_AGENT_IDLE_MINUTES: "15"
         run: |
+          set -e
+          if [ -z "${REDRELAY_URI:-}" ]; then
+            echo "❌ REDRELAY_URI (or REDIS_URL) secret missing in GitHub Actions Secrets!"
+            exit 1
+          fi
           CLEAN_HF="$(printf '%s' "${RAW_HF_TOKEN:-}" | tr -d '[:space:]')"
           if [ -n "$CLEAN_HF" ]; then
             export HF_TOKEN="$CLEAN_HF"

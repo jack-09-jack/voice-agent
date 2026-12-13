@@ -150,13 +150,14 @@ jobs:
           rm -f /tmp/voice_venv.tar.zst.part.* /tmp/voice_models.tar.zst.part.*
           echo "✅ Permanent cache saved to GitHub Releases!"
 
-      - name: Launch V6.6 Chatterbox Expressive Hindi Voice Agent
+     - name: Launch V6.6 Chatterbox Expressive Hindi Voice Agent
         env:
           PYTHONUNBUFFERED: "1"
           HF_HUB_DISABLE_TELEMETRY: "1"
           RAW_HF_TOKEN: ${{ secrets.HF_TOKEN }}
           BRAIN_VOICE_WS_URL: ${{ secrets.BRAIN_VOICE_WS_URL || 'wss://brainos-wtpb.onrender.com/ws/voice-agent' }}
           MASTER_BRAIN_SECRET: ${{ secrets.MASTER_BRAIN_SECRET }}
+          REDRELAY_URI: ${{ secrets.REDRELAY_URI }}
           REDIS: ${{ github.event.inputs.redis_mode || secrets.REDIS || 'local' }}
           TERMUX_REDIS_DB: ${{ secrets.TERMUX_REDIS_DB || '4' }}
           TERMUX_REDIS_APP: ${{ secrets.TERMUX_REDIS_APP || 'github_voice_agent' }}

@@ -1,18 +1,38 @@
-name: ClipForge Isolated Voice Agent Runner
+name: ClipForge Multi-Language Auto-Scaling Voice Agent Fleet
 
 on:
   workflow_dispatch:
     inputs:
+      agent_id:
+        description: 'Unique Agent ID assigned by Master Brain (e.g. va_hi_s1_...)'
+        required: false
+        default: ''
+      agent_name:
+        description: 'Human Agent Name (e.g. Hindi Agent 1, Japanese Agent 1)'
+        required: false
+        default: 'Hindi Agent 1'
+      agent_slot:
+        description: 'Reusable slot number for this language (1, 2, 3...)'
+        required: false
+        default: '1'
+      language:
+        description: 'Target language ISO code (hi, en, ja, ko, es, fr, de, ar, bn, ta, te, mr, gu, or, pa, etc.)'
+        required: false
+        default: 'hi'
+      model_engine:
+        description: 'Model engine (chatterbox_multilingual | mms_tts | edge_tts_neural)'
+        required: false
+        default: 'chatterbox_multilingual'
       reason:
-        description: 'Trigger reason (manual / instant_studio_job / instant_queue_job / run_next_priority / auto_retry_5min)'
+        description: 'Trigger reason (auto_scale / language_job / manual)'
         required: false
         default: 'manual'
       redis_mode:
-        description: 'Kept for BrainOS dispatch compatibility (uses REDRELAY_URI)'
+        description: 'Redis mode (redrelay | cloud)'
         required: false
         default: 'redrelay'
       pending_count:
-        description: 'Pending voice jobs count'
+        description: 'Pending jobs count for this agent'
         required: false
         default: '0'
       rebuild_cache:
@@ -23,8 +43,10 @@ on:
 permissions:
   contents: write
 
+# CRITICAL V14 FIX: Per-Agent-ID concurrency allows Hindi Agent 1, 2, 3 + Japanese Agent 1
+# to run SIMULTANEOUSLY in parallel without blocking each other!
 concurrency:
-  group: clipforge-voice-agent-singleton
+  group: clipforge-voice-agent-${{ github.event.inputs.agent_id || github.run_id }}
   cancel-in-progress: false
 
 jobs:
@@ -51,11 +73,12 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq ffmpeg libsndfile1 zstd
 
-      - name: Restore Permanent Venv & Chatterbox Models from GitHub Release
+      - name: Restore Permanent Venv & Multilingual Models from GitHub Release
         id: rel-cache
         env:
           GH_TOKEN: ${{ github.token }}
-          CACHE_TAG: voice-cache-permanent-v1
+          CACHE_TAG_V2: voice-cache-permanent-v2
+          CACHE_TAG_V1: voice-cache-permanent-v1
           REBUILD_CACHE: ${{ github.event.inputs.rebuild_cache || 'false' }}
         run: |
           set -e
@@ -68,18 +91,21 @@ jobs:
 
           mkdir -p /tmp/release_cache
           cd /tmp
-          if gh release download "$CACHE_TAG" \
-            --repo "${{ github.repository }}" \
-            --dir /tmp/release_cache \
-            --pattern "voice_venv.tar.zst.part.*" \
-            --pattern "voice_models.tar.zst.part.*" 2>/dev/null; then
+          FOUND_TAG=""
+          if gh release download "$CACHE_TAG_V2" --repo "${{ github.repository }}" --dir /tmp/release_cache \
+            --pattern "voice_venv.tar.zst.part.*" --pattern "voice_models.tar.zst.part.*" 2>/dev/null; then
+            FOUND_TAG="$CACHE_TAG_V2"
+          elif gh release download "$CACHE_TAG_V1" --repo "${{ github.repository }}" --dir /tmp/release_cache \
+            --pattern "voice_venv.tar.zst.part.*" --pattern "voice_models.tar.zst.part.*" 2>/dev/null; then
+            FOUND_TAG="$CACHE_TAG_V1"
+          fi
 
-            echo "⚡ Downloaded permanent cache from GitHub Release! Extracting..."
+          if [ -n "$FOUND_TAG" ]; then
+            echo "⚡ Downloaded permanent cache ($FOUND_TAG)! Extracting..."
             cat /tmp/release_cache/voice_venv.tar.zst.part.* | tar -I 'zstd -d -T0' -xf - -C "$HOME"
             cat /tmp/release_cache/voice_models.tar.zst.part.* | tar -I 'zstd -d -T0' -xf - -C "$HOME"
             rm -rf /tmp/release_cache
 
-            # Auto-heal venv Python symlink if GitHub updates 3.11.x patch version
             PY_BIN="$(which python3)"
             PY_DIR="$(dirname "$PY_BIN")"
             ln -sf "$PY_BIN" "$HOME/.voice_venv/bin/python3"
@@ -88,8 +114,13 @@ jobs:
               sed -i "s|^home = .*|home = $PY_DIR|" "$HOME/.voice_venv/pyvenv.cfg"
             fi
 
-            if "$HOME/.voice_venv/bin/python" -c "import torch, chatterbox, edge_tts, websockets, redis, soundfile" 2>/dev/null; then
-              echo "✅ Permanent Venv + Chatterbox Models restored!"
+            # Ensure transformers/scipy are present for MMS-TTS regional languages even on v1 cache
+            if ! "$HOME/.voice_venv/bin/python" -c "import transformers, scipy" 2>/dev/null; then
+              "$HOME/.voice_venv/bin/pip" install --no-cache-dir -q transformers scipy accelerate
+            fi
+
+            if "$HOME/.voice_venv/bin/python" -c "import torch, chatterbox, transformers, edge_tts, websockets, redis, soundfile" 2>/dev/null; then
+              echo "✅ Permanent Multilingual Venv + Models restored ($FOUND_TAG)!"
               echo "restored=true" >> "$GITHUB_OUTPUT"
             else
               echo "⚠️ Restored venv failed import check — rebuilding cleanly."
@@ -98,12 +129,12 @@ jobs:
             echo "📦 No permanent Release cache yet — building & saving permanently now."
           fi
 
-      - name: First-Time Build & Save Permanent Cache to GitHub Release (Runs Once)
+      - name: First-Time Build & Save Permanent Cache (Chatterbox-23 + MMS-TTS Stack)
         if: steps.rel-cache.outputs.restored != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           RAW_HF_TOKEN: ${{ secrets.HF_TOKEN }}
-          CACHE_TAG: voice-cache-permanent-v1
+          CACHE_TAG: voice-cache-permanent-v2
         run: |
           set -e
           CLEAN_HF="$(printf '%s' "${RAW_HF_TOKEN:-}" | tr -d '[:space:]')"
@@ -117,9 +148,9 @@ jobs:
           python -m venv "$HOME/.voice_venv"
           "$HOME/.voice_venv/bin/python" -m pip install --upgrade pip
           "$HOME/.voice_venv/bin/pip" install --no-cache-dir torch==2.6.0 torchaudio==2.6.0 --index-url https://download.pytorch.org/whl/cpu
-          "$HOME/.voice_venv/bin/pip" install --no-cache-dir chatterbox-tts edge-tts websockets redis python-dotenv soundfile
+          "$HOME/.voice_venv/bin/pip" install --no-cache-dir chatterbox-tts transformers scipy accelerate edge-tts websockets redis python-dotenv soundfile
 
-          echo "⬇️ Pre-downloading Chatterbox Multilingual + PKUSeg weights..."
+          echo "⬇️ Pre-downloading Chatterbox Multilingual (23 World Languages) + PKUSeg weights..."
           "$HOME/.voice_venv/bin/python" - <<'PYEOF'
           import os, torch
           for k in ("HF_TOKEN", "HUGGING_FACE_HUB_TOKEN"):
@@ -129,10 +160,10 @@ jobs:
           torch.load = lambda *a, **k: orig(*a, **{**k, "map_location": torch.device("cpu"), "weights_only": False})
           from chatterbox.mtl_tts import ChatterboxMultilingualTTS
           ChatterboxMultilingualTTS.from_pretrained(device="cpu")
-          print("✅ Chatterbox Multilingual + PKUSeg pre-downloaded!")
+          print("✅ Chatterbox 23-Language Multilingual pre-downloaded!")
           PYEOF
 
-          echo "🗜️ Packing venv & models with multi-core zstd (1.5 GB split parts)..."
+          echo "🗜️ Packing venv & models with multi-core zstd..."
           rm -f /tmp/voice_venv.tar.zst.part.* /tmp/voice_models.tar.zst.part.*
           mkdir -p "$HOME/.cache/huggingface" "$HOME/.pkuseg"
           tar -I 'zstd -3 -T0' -cf - -C "$HOME" .voice_venv | split -b 1500m - /tmp/voice_venv.tar.zst.part.
@@ -145,12 +176,12 @@ jobs:
           gh release create "$CACHE_TAG" /tmp/voice_venv.tar.zst.part.* /tmp/voice_models.tar.zst.part.* \
             --repo "${{ github.repository }}" \
             --target "${{ github.ref_name }}" \
-            --title "Permanent Voice Agent Venv & Chatterbox Models Cache" \
-            --notes "Permanent zstd cache (never expires). Zero pip install & zero HuggingFace download on future runs."
+            --title "Permanent Voice Agent V14 Multilingual Cache" \
+            --notes "Chatterbox-23 + MMS-TTS (transformers) + Edge-TTS permanent zstd cache."
           rm -f /tmp/voice_venv.tar.zst.part.* /tmp/voice_models.tar.zst.part.*
           echo "✅ Permanent cache saved to GitHub Releases!"
 
-      - name: Launch Chatterbox Expressive Hindi Voice Agent (RedRelay)
+      - name: Launch Language-Scoped Fleet Voice Agent
         env:
           PYTHONUNBUFFERED: "1"
           HF_HUB_DISABLE_TELEMETRY: "1"
@@ -158,7 +189,13 @@ jobs:
           BRAIN_VOICE_WS_URL: ${{ secrets.BRAIN_VOICE_WS_URL || 'wss://brainos-wtpb.onrender.com/ws/voice-agent' }}
           MASTER_BRAIN_SECRET: ${{ secrets.MASTER_BRAIN_SECRET }}
           REDRELAY_URI: ${{ secrets.REDRELAY_URI || secrets.REDIS_URL }}
-          VOICE_AGENT_IDLE_MINUTES: "15"
+          VOICE_AGENT_ID: ${{ github.event.inputs.agent_id }}
+          VOICE_AGENT_NAME: ${{ github.event.inputs.agent_name || 'Hindi Agent 1' }}
+          VOICE_AGENT_SLOT: ${{ github.event.inputs.agent_slot || '1' }}
+          VOICE_AGENT_LANGUAGE: ${{ github.event.inputs.language || 'hi' }}
+          VOICE_AGENT_MODEL_ENGINE: ${{ github.event.inputs.model_engine || 'chatterbox_multilingual' }}
+          VOICE_AGENT_IDLE_MINUTES: "12"
+          GITHUB_RUN_ID: ${{ github.run_id }}
         run: |
           set -e
           if [ -z "${REDRELAY_URI:-}" ]; then
@@ -171,4 +208,5 @@ jobs:
           else
             unset HF_TOKEN HUGGING_FACE_HUB_TOKEN || true
           fi
+          echo "🚀 Launching ${VOICE_AGENT_NAME} (ID=${VOICE_AGENT_ID:-auto}, Lang=${VOICE_AGENT_LANGUAGE}, Engine=${VOICE_AGENT_MODEL_ENGINE})"
           "$HOME/.voice_venv/bin/python" -u voice_agent/agent.py
